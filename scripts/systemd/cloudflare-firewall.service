@@ -1,0 +1,20 @@
+# Aplica la allowlist de Cloudflare (scripts/firewall.sh) en DOCKER-USER.
+# Corre al arrancar el VPS, cada vez que arranca o se reinicia Docker
+# (WantedBy=docker.service) y una vez por semana (cloudflare-firewall.timer).
+# Sin RemainAfterExit: con "yes" la unidad queda "active" y el timer no la
+# vuelve a correr. Sin Requires=docker.service: el timer no debe levantar
+# Docker si alguien lo paró a propósito.
+# Instalación: ver SECURITY.md, sección 4.
+[Unit]
+Description=Cloudflare-only firewall (DOCKER-USER allowlist)
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=WAN_IF=eth0
+Environment=SETUP_UFW=0
+ExecStart=/root/proyectos/proxy-vps/scripts/firewall.sh
+
+[Install]
+WantedBy=multi-user.target docker.service

@@ -1,0 +1,13 @@
+# Refresca la allowlist de Cloudflare una vez por semana, por si publican
+# rangos nuevos. Si cambiaron, el log del servicio lo avisa:
+#   journalctl -u cloudflare-firewall --since -8d | grep cambió
+[Unit]
+Description=Refresco semanal de la allowlist de Cloudflare
+
+[Timer]
+OnCalendar=weekly
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

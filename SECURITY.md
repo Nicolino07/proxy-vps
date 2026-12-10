@@ -80,10 +80,36 @@ WAN_IF=eth0 SSH_PORT=22 sudo ./scripts/firewall.sh
 Qué hace:
 - ufw: permite SSH, deniega el resto del tráfico entrante al host.
 - `DOCKER-USER`: permite 80/443 **solo** desde los rangos de Cloudflare (IPv4+IPv6),
-  descarta el resto.
+  descarta el resto. Los rangos se descargan de cloudflare.com; si la descarga
+  falla, se usan `cloudflare/ips-v4.txt` y `cloudflare/ips-v6.txt` (versionados).
 
-**Persistencia:** las reglas `DOCKER-USER` se pierden si el daemon de Docker se
-reinicia. Re-ejecutar el script al arrancar (unit de systemd o `@reboot`).
+**Persistencia y rangos nuevos:** `scripts/systemd/cloudflare-firewall.service`
+corre el script (con `SETUP_UFW=0`, sin tocar ufw) al arrancar el VPS y cada vez
+que arranca Docker. `cloudflare-firewall.timer` lo repite una vez por semana.
+Instalación (las unidades quedan enlazadas al repo, no copiadas):
+
+```bash
+systemctl link /root/proyectos/proxy-vps/scripts/systemd/cloudflare-firewall.service \
+               /root/proyectos/proxy-vps/scripts/systemd/cloudflare-firewall.timer
+systemctl enable cloudflare-firewall.service cloudflare-firewall.timer
+systemctl start cloudflare-firewall.service cloudflare-firewall.timer
+```
+
+Si Cloudflare publica rangos nuevos, el script los aplica igual y lo avisa en
+`journalctl -u cloudflare-firewall`: en ese caso, actualizar los `ips-v*.txt` del repo.
+
+**IPv6:** `proxy-network` no tiene IPv6, así que Docker atiende `[::]:80/443` con
+`docker-proxy`. Ese tráfico entra por la cadena INPUT (no por `DOCKER-USER`) y ufw
+lo descarta, porque solo permite SSH. Si algún día se activa IPv6 en la red, la
+cadena IPv6 de `DOCKER-USER` pasa a ser la que filtra.
+
+**Verificación** (desde una máquina fuera de Cloudflare):
+
+```bash
+curl -m5 http://IP_DEL_VPS/          # debe agotar el tiempo
+curl -m5 -k https://IP_DEL_VPS/      # debe agotar el tiempo
+curl -I https://www.dominio.com.ar/  # debe responder (pasa por Cloudflare)
+```
 
 ## 5. Panel de NPM — nunca público
 
