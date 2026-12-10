@@ -22,8 +22,14 @@ Panel de Cloudflare, por cada dominio (zona):
 - **SSL/TLS → Edge Certificates:**
   - *Always Use HTTPS* → ON
   - *Minimum TLS Version* → 1.2 (idealmente 1.3)
-  - *HSTS* → ON (⚠️ una vez activo obliga HTTPS en navegadores; activarlo cuando
-    confirmes que el HTTPS del sitio funciona)
+  - *HSTS* → **OFF en Cloudflare.** El header lo pone el origen, desde
+    [`data/nginx/custom/server_proxy.conf`](data/nginx/custom/server_proxy.conf)
+    (versionado, con rampa de `max-age`). Activarlo también acá duplicaría la fuente.
+- **Nunca usar el modo "Flexible":** Cloudflare hablaría HTTP con el origen y el
+  *Force SSL* que hockey tiene activado en NPM respondería con un redirect a HTTPS
+  en cada pedido (bucle). *Force SSL* en NPM es redundante (Cloudflare ya fuerza
+  HTTPS y solo él llega al origen); hoy está ON en hockey y OFF en AAH, y se deja
+  así: es un ajuste de la base de datos de NPM, no versionable.
 - **SSL/TLS → Origin Server → Authenticated Origin Pulls** → ON (nivel zona)
 
 ## 2. Certificado de Origen (Cloudflare Origin CA)
