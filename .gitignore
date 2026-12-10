@@ -1,5 +1,9 @@
 # Datos persistentes de Nginx Proxy Manager (NO subir a git)
-data/
+data/*
+# ...salvo la configuración propia de nginx (versionada, ver data/nginx/custom/)
+!data/nginx/
+data/nginx/*
+!data/nginx/custom/
 letsencrypt/
 
 # Datos persistentes de Uptime Kuma (NO subir a git)
