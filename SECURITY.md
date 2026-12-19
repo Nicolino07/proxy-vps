@@ -59,15 +59,27 @@ Cloudflare. Es la defensa clave contra el bypass del origen.
    ```
    `docker-compose.yml` ya la monta en `/etc/nginx/cloudflare/origin-pull-ca.pem`.
 
-2. En el Proxy Host de NPM → pestaña **Advanced** → *Custom Nginx Configuration*:
-   ```nginx
-   # Authenticated Origin Pulls: exigir el certificado cliente de Cloudflare
-   ssl_client_certificate /etc/nginx/cloudflare/origin-pull-ca.pem;
-   ssl_verify_client on;
+2. Activar **Authenticated Origin Pulls** en Cloudflare en **cada zona** que sirve
+   este proxy (SSL/TLS → Servidor de origen, variante global / certificado de
+   Cloudflare). ⚠️ Una zona sin AOP queda caída con error 400 en cuanto se aplica
+   el paso 3.
+
+3. El mTLS ya está aplicado a **todos** los Proxy Hosts desde
+   [`data/nginx/custom/server_proxy.conf`](data/nginx/custom/server_proxy.conf)
+   (versionado). **No** pegar `ssl_client_certificate` / `ssl_verify_client` en la
+   pestaña **Advanced** de NPM: nginx falla por directiva duplicada. Aplicar:
+   ```bash
+   git pull
+   docker exec nginx-proxy-manager nginx -t && docker exec nginx-proxy-manager nginx -s reload
    ```
 
-3. Guardar. A partir de aquí, un `curl https://IP_DEL_VPS` directo (sin pasar por
-   Cloudflare) debe fallar con error de certificado — eso confirma que funciona.
+4. Verificar desde el VPS, salteando Cloudflare (debe imprimir el mensaje de rechazo):
+   ```bash
+   curl -sk --resolve DOMINIO:443:127.0.0.1 https://DOMINIO/ | grep -o "No required SSL certificate was sent"
+   ```
+
+> Al sumar un dominio nuevo: activar AOP en su zona de Cloudflare **antes** de
+> crear el Proxy Host. El mTLS se le aplica solo.
 
 ## 4. Firewall — solo Cloudflare a 80/443
 
