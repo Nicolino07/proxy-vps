@@ -64,8 +64,8 @@ cd proxy-vps
 # 2. Levantar el proxy
 docker compose up -d
 
-# 3. Acceder al panel de administración
-#    http://<IP_DEL_VPS>:81
+# 3. Acceder al panel de administración (solo por túnel SSH, ver SECURITY.md §5)
+#    ssh -L 8181:localhost:81 usuario@IP_DEL_VPS  →  http://localhost:8181
 #    Credenciales por defecto:
 #      Email:    admin@example.com
 #      Password: changeme
@@ -96,13 +96,73 @@ networks:
     external: true
 ```
 
+Antes de tocar NPM, comprobar que el proxy llega a la app por la red interna:
+
+```bash
+docker exec nginx-proxy-manager curl -s http://mi-app:3000 | head -5
+```
+
 Luego, en el panel de NPM → **Hosts → Proxy Hosts → Add Proxy Host**:
 
-- **Domain Names:** `midominio.com`
-- **Forward Hostname / IP:** nombre del contenedor (ej. `mi-app`)
-- **Forward Port:** puerto interno (ej. `3000`)
-- Pestaña **SSL** → certificado **Custom** (Cloudflare Origin) — ver
-  [`SECURITY.md`](SECURITY.md).
+- **Details:**
+  - **Domain Names:** `midominio.com` (Enter) y `www.midominio.com` (Enter):
+    cada uno tiene que quedar como etiqueta. Revisar que estén bien escritos
+    (un `.con` en vez de `.com` da error 525).
+  - **Scheme:** `http` · **Forward Hostname / IP:** nombre del contenedor
+    (ej. `mi-app`) · **Forward Port:** puerto interno (ej. `3000`)
+  - **Block Common Exploits:** ON
+- **SSL:** el certificado Custom de Cloudflare Origin del dominio
+  ([`SECURITY.md`](SECURITY.md) §2) · *Force SSL* ON · *HTTP/2* ON ·
+  *HSTS* y *HSTS Subdomains* **OFF** (el header sale de `server_proxy.conf`).
+- **Advanced:** **vacío**. El mTLS y el resto de la config común salen de
+  `data/nginx/custom/server_proxy.conf`; repetirlos acá rompe nginx.
+
+## 🌐 Dominios servidos
+
+| Dominio | Proxy Host → contenedor | Certificado NPM | Notas |
+|---|---|---|---|
+| `hockeybariloche.com.ar` | contenedor del sitio de hockey | Cloudflare Origin | |
+| `asociacionaustraldehockey.com.ar` (+ `www`) | contenedor del sitio de la AAH | Cloudflare Origin | Envía mail con Resend (registros `send.*` y DKIM en Cloudflare) |
+| `nvcode.com.ar` + `www` | `nvcode-web:80` ([nvcode-web](https://github.com/Nicolino07/nvcode-web)) | `nvcode-origin` | Página personal |
+| `*.nvcode.com.ar` | según el caso | `nvcode-origin` | Subdominios de prueba para clientes (ej. `test.nvcode.com.ar`) |
+
+## ➕ Agregar un dominio nuevo
+
+1. **Cloudflare → Add a domain**, plan Free. DNS:
+   - `A @` → IP del VPS, proxied (🟠)
+   - `A *` → IP del VPS, proxied (si va a tener subdominios)
+   - `CNAME www` → el dominio, proxied
+2. **nic.ar → Mis dominios → Delegaciones:** reemplazar por los 2 nameservers que
+   da Cloudflare (cada zona puede tener nombres distintos). En un dominio `.ar`
+   nuevo la publicación puede tardar horas; se verifica con
+   `dig +trace NS dominio`: cuando aparece `dominio. NS xxx.ns.cloudflare.com.`,
+   tocar *Check nameservers* en Cloudflare.
+3. **Cloudflare SSL/TLS** (ver [`SECURITY.md`](SECURITY.md) §1–3): Full (strict),
+   Always Use HTTPS, TLS mín. 1.2, HSTS OFF, **AOP Global ON** (nivel de zona OFF)
+   y crear el **certificado de origen** (`dominio` + `*.dominio`). Todo esto es
+   gratis: ignorar los carteles de Advanced Certificate Manager / Total TLS.
+4. **Si no envía mail:** registros restrictivos (SPF `-all`, DMARC `p=reject`) con
+   el asistente de Cloudflare, para que nadie pueda suplantar el dominio.
+5. **NPM:** cargar el certificado (SSL Certificates → Custom) y crear el Proxy Host
+   como en la sección anterior, **con Advanced vacío**.
+6. **Verificar:** el sitio carga en el navegador y el `curl --resolve` del checklist
+   de [`SECURITY.md`](SECURITY.md) da `2`. Sumar el dominio a Uptime Kuma.
+
+Un **subdominio** de un dominio existente (ej. `test.nvcode.com.ar`) solo necesita
+el paso 5: el `A *` ya lo apunta al VPS, el certificado `*.dominio` lo cubre y la
+zona ya tiene AOP. Usar un solo nivel (`cliente-demo.nvcode.com.ar`, no
+`cliente.demo.nvcode.com.ar`): el certificado gratis de Cloudflare no cubre más.
+
+## 🩺 Errores frecuentes
+
+| Síntoma | Causa probable |
+|---|---|
+| **525** SSL handshake failed | El nombre no está (o está mal escrito) en los Domain Names de ningún Proxy Host: NPM responde con su sitio por defecto, sin certificado. |
+| **526** Invalid SSL certificate | El host no tiene el certificado de origen de **esa** zona. |
+| **502** Bad gateway | NPM no llega al contenedor: nombre/puerto mal, o la app no está en `proxy-network`. |
+| **400** No required SSL certificate was sent (vía Cloudflare) | La zona no tiene AOP **Global** activado en Cloudflare. |
+| **Internal Error** al guardar un host en NPM | `nginx -t` falla con la config completa; típicamente `ssl_verify_client` duplicado (en Advanced **y** en `server_proxy.conf`). Sacarlo de Advanced en todos los hosts. Si hace falta, comentar temporalmente las líneas del archivo común, limpiar los hosts y restaurar con `git checkout`. |
+| `git pull` en el VPS: *local changes would be overwritten* | Se editó algo versionado directo en el VPS sin commitear. Ver `git diff`, llevar lo que sirva al repo y recién después `git checkout -- archivo && git pull`. Regla: todo cambio en el VPS se commitea en el momento. |
 
 ## 🔑 SSL — ver SECURITY.md
 
@@ -136,7 +196,7 @@ ssh -L 3001:localhost:3001 usuario@IP_DEL_VPS
 
 **Qué monitorear (mínimo):**
 
-- Cada dominio público (Página A, Página B, y a futuro el sitio de pagos), como
+- Cada dominio público (hockey, AAH, nvcode, y a futuro el sitio de pagos), como
   monitor tipo *HTTP(s)* apuntando al dominio público (valida también que
   Cloudflare + NPM + mTLS estén sirviendo bien de punta a punta).
 - El endpoint de health-check de cada app por su nombre de contenedor interno

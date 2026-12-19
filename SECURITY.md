@@ -26,21 +26,30 @@ Panel de Cloudflare, por cada dominio (zona):
     [`data/nginx/custom/server_proxy.conf`](data/nginx/custom/server_proxy.conf)
     (versionado, con rampa de `max-age`). Activarlo también acá duplicaría la fuente.
 - **Nunca usar el modo "Flexible":** Cloudflare hablaría HTTP con el origen y el
-  *Force SSL* que hockey tiene activado en NPM respondería con un redirect a HTTPS
-  en cada pedido (bucle). *Force SSL* en NPM es redundante (Cloudflare ya fuerza
-  HTTPS y solo él llega al origen); hoy está ON en hockey y OFF en AAH, y se deja
-  así: es un ajuste de la base de datos de NPM, no versionable.
-- **SSL/TLS → Origin Server → Authenticated Origin Pulls** → ON (nivel zona)
+  *Force SSL* que los Proxy Hosts tienen activado en NPM respondería con un
+  redirect a HTTPS en cada pedido (bucle). *Force SSL* en NPM es redundante
+  (Cloudflare ya fuerza HTTPS y solo él llega al origen) pero inofensivo en Full
+  (strict); se deja ON junto con *HTTP/2 Support* en todos los hosts, por
+  uniformidad. *HSTS* de NPM siempre OFF.
+- **SSL/TLS → Origin Server → Authenticated Origin Pulls** → **Global** ON
+  (certificado de Cloudflare, el que valida `origin-pull-ca.pem`).
+  ⚠️ **"Nivel de zona" OFF**: esa variante presenta un certificado que subís vos
+  y tiene prioridad sobre el global; activada sin certificado propio (como
+  estuvo hockey por error) es, en el mejor caso, inútil. Ver sección 3.
 
 ## 2. Certificado de Origen (Cloudflare Origin CA)
 
 En vez de Let's Encrypt, usamos un cert que **solo Cloudflare confía** (válido 15 años):
 
 1. Cloudflare → **SSL/TLS → Origin Server → Create Certificate**.
-2. Deja *Generate private key and CSR with Cloudflare*, hostnames:
-   `hockeybariloche.com.ar`, `*.hockeybariloche.com.ar`.
-3. Copia el **Origin Certificate** y la **Private Key**.
-4. En NPM: **SSL Certificates → Add SSL Certificate → Custom** → pega cert + key.
+2. Deja *Generate private key and CSR with Cloudflare*, hostnames `dominio` y
+   `*.dominio` (ej. `nvcode.com.ar`, `*.nvcode.com.ar`). El comodín cubre **un
+   solo nivel**: sirve para `test.nvcode.com.ar`, no para `a.b.nvcode.com.ar`.
+3. Copia el **Origin Certificate** y la **Private Key** a dos archivos **en tu PC**
+   (ej. `dominio.pem` y `dominio.key`), fuera de cualquier repo. ⚠️ La clave
+   privada se muestra **una sola vez**; guardala en un gestor de contraseñas.
+4. En NPM: **SSL Certificates → Add SSL Certificate → Custom** → subí la key y el
+   cert desde tu PC (Intermediate vacío). Nombre sugerido: `dominio-origin`.
 5. En el Proxy Host (pestaña SSL) elige ese certificado. **No** actives “Request
    a new certificate” (ya no usamos Let's Encrypt para el origen).
 
@@ -135,11 +144,35 @@ En `docker-compose.yml` el panel está atado a `127.0.0.1:81:81`, así que no sa
 a internet. Se accede por túnel SSH desde tu máquina:
 
 ```bash
-ssh -L 81:localhost:81 usuario@IP_DEL_VPS
-# luego abrir en el navegador: http://localhost:81
+ssh -L 8181:localhost:81 usuario@IP_DEL_VPS
+# luego abrir en el navegador: http://localhost:8181
 ```
 
+> Del lado de tu PC se usa `8181` porque en Linux los puertos < 1024 requieren
+> root para el túnel. En el VPS sigue siendo el `:81`.
+
 **Primer login** (cambiar de inmediato): `admin@example.com` / `changeme`.
+Guardá las credenciales en un gestor de contraseñas.
+
+**Resetear la contraseña olvidada** (sin perder la configuración). En el VPS,
+dentro de `proxy-vps/`, **de a un comando** (si se pegan juntos, `read` toma
+la línea siguiente como contraseña):
+
+```bash
+cp data/database.sqlite data/database.sqlite.bak
+apt install -y sqlite3
+sqlite3 data/database.sqlite "SELECT id, email FROM user WHERE is_deleted = 0;"   # id y email de login
+
+read -s -p "Nueva clave NPM: " P; echo        # escribir SOLO la clave (no se ve en pantalla)
+HASH=$(docker exec -w /app -e P="$P" nginx-proxy-manager node -e "console.log(require('bcrypt').hashSync(process.env.P, 13))"); unset P; echo "$HASH"   # debe empezar con $2b$13$
+
+# Copiar tal cual: '$HASH' es la variable y 'password' es literal (cambiar el 1 si el id es otro)
+sqlite3 data/database.sqlite "UPDATE auth SET secret = '$HASH' WHERE user_id = 1 AND type = 'password';"
+docker compose restart nginx-proxy-manager
+```
+
+Login con el email del `SELECT` y la clave en texto normal (no el hash). Si
+funciona: `rm data/database.sqlite.bak`.
 
 ## 6. Acceso a la base de datos (pgAdmin) por túnel SSH
 
@@ -201,10 +234,16 @@ Las alertas (RAM/disco/CPU) se configuran dentro del contenedor, en
 
 ## ✅ Checklist de verificación
 
-- [ ] `curl -I https://hockeybariloche.com.ar` responde 200 vía Cloudflare.
-- [ ] `curl -k https://IP_DEL_VPS` **falla** (mTLS rechaza el acceso directo).
+- [ ] Cada dominio responde vía Cloudflare (`curl -I https://dominio`).
+- [ ] mTLS rechaza el acceso directo en cada dominio. En el VPS, cada uno debe dar `2`:
+      ```bash
+      for d in nvcode.com.ar hockeybariloche.com.ar asociacionaustraldehockey.com.ar; do
+        echo -n "$d: "; curl -sk --resolve $d:443:127.0.0.1 https://$d | grep -c "No required SSL"
+      done
+      ```
 - [ ] Puerto 81 no accesible desde internet (`nmap`/navegador externo).
-- [ ] Cloudflare en Full (strict) + Authenticated Origin Pulls ON.
+- [ ] Cada zona en Cloudflare: Full (strict) + AOP **Global** ON y "nivel de zona" OFF.
+- [ ] Ningún Proxy Host tiene `ssl_verify_client` en Advanced (el mTLS sale de `server_proxy.conf`).
 - [ ] `sudo iptables -L DOCKER-USER -n` muestra la allowlist de Cloudflare.
 - [ ] Firewall se re-aplica tras reboot.
 - [ ] DB accesible por túnel SSH (`localhost:5434`) y **no** desde internet.
